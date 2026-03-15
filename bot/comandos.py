@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from core.ordenacao import horario_atual_local
 from bot.formatador import (
     formatar_mensagem_ajuda,
     formatar_mensagem_amanha,
@@ -12,12 +11,13 @@ from bot.formatador import (
     formatar_mensagem_proxima,
     formatar_mensagem_semana,
 )
+from core.ordenacao import horario_atual_local
 
 COMANDOS_SUPORTADOS = {"/hoje", "/amanha", "/semana", "/proxima", "/provas", "/ajuda"}
 
 
 def processar_comando(comando: str, contexto: dict, horario_atual: str | None = None) -> str:
-    """Processa comando de forma simulada e retorna a mensagem final."""
+    """Processa comando e retorna mensagem final ao usuario."""
     cmd = (comando or "").strip().lower()
     aulas = contexto.get("aulas", [])
     provas = contexto.get("provas", [])

@@ -16,7 +16,6 @@ from core.templates import (
 
 
 def _resolver_data(valor: str | date | datetime | None) -> date:
-    """Converte entrada para data."""
     if isinstance(valor, datetime):
         return valor.date()
     if isinstance(valor, date):
@@ -38,7 +37,8 @@ def formatar_mensagem_hoje(
 
 
 def formatar_mensagem_amanha(
-    aulas: list[dict], data_referencia: str | date | datetime | None = None
+    aulas: list[dict],
+    data_referencia: str | date | datetime | None = None,
 ) -> str:
     """Monta mensagem do comando /amanha."""
     data_ref = _resolver_data(data_referencia) + timedelta(days=1)
@@ -49,7 +49,8 @@ def formatar_mensagem_amanha(
 
 
 def formatar_mensagem_semana(
-    aulas: list[dict], data_referencia: str | date | datetime | None = None
+    aulas: list[dict],
+    data_referencia: str | date | datetime | None = None,
 ) -> str:
     """Monta mensagem do comando /semana."""
     data_ref = _resolver_data(data_referencia)
@@ -78,12 +79,11 @@ def formatar_mensagem_provas(provas: list[dict]) -> str:
     linhas = ["📅 *CecilIA | Provas*", ""]
     for indice, prova in enumerate(provas, start=1):
         linhas.append(f"{indice}. {prova.get('descricao') or 'Avaliação acadêmica'}")
-
     return "\n".join(linhas)
 
 
 def formatar_mensagem_ajuda() -> str:
-    """Retorna ajuda de comandos disponíveis."""
+    """Lista de comandos disponiveis para o usuario."""
     return "\n".join(
         [
             "✨ *CecilIA | Comandos disponíveis*",
@@ -93,10 +93,11 @@ def formatar_mensagem_ajuda() -> str:
             "/proxima - próxima aula",
             "/provas - avaliações",
             "/ajuda - lista de comandos",
+            "/sair - encerrar sessão local",
         ]
     )
 
 
 def formatar_mensagem_erro() -> str:
-    """Retorna template curto de erro."""
+    """Mensagem de erro amigavel."""
     return template_erro_consulta()

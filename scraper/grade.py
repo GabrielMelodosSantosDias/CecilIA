@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 import re
 
 from core.normalizacao import normalizar_aula
+from scraper.mock_data import obter_aulas_simuladas
 from scraper.horarios import (
     abrir_quadro_horarios,
     coletar_horarios,
@@ -59,6 +60,8 @@ def _adaptar_aula_bruta(aula: dict, data_referencia: date) -> dict[str, str]:
 def coletar_grade(driver, data_referencia: date | None = None) -> list[dict[str, str]]:
     """Coleta grade completa e retorna eventos normalizados."""
     referencia = data_referencia or datetime.now().date()
+    if driver is None:
+        return coletar_grade_simulada(referencia, versao="atual")
 
     abrir_quadro_horarios(driver)
     horarios = coletar_horarios(driver)
@@ -66,3 +69,12 @@ def coletar_grade(driver, data_referencia: date | None = None) -> list[dict[str,
     horarios = deduplicar_horarios(horarios)
 
     return [_adaptar_aula_bruta(aula, referencia) for aula in horarios]
+
+
+def coletar_grade_simulada(
+    data_referencia: date | None = None,
+    versao: str = "atual",
+) -> list[dict[str, str]]:
+    """Coleta grade em modo simulado (sem acesso ao portal real)."""
+    referencia = data_referencia or datetime.now().date()
+    return [normalizar_aula(aula) for aula in obter_aulas_simuladas(referencia, versao=versao)]

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
+
+from scraper.mock_data import obter_avisos_simulados
 from scraper.eventos import coletar_eventos
 
 
 def coletar_avisos(driver) -> list[dict[str, str]]:
     """Coleta avisos reaproveitando rotina de eventos."""
+    if driver is None:
+        return coletar_avisos_simulados()
+
     eventos = coletar_eventos(driver)
     avisos: list[dict[str, str]] = []
 
@@ -20,3 +26,9 @@ def coletar_avisos(driver) -> list[dict[str, str]]:
         )
 
     return avisos
+
+
+def coletar_avisos_simulados(data_referencia: date | None = None) -> list[dict[str, str]]:
+    """Retorna avisos em modo simulado."""
+    referencia = data_referencia or datetime.now().date()
+    return obter_avisos_simulados(referencia)

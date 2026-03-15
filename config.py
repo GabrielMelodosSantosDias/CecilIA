@@ -36,6 +36,7 @@ def _to_lista(valor: str | None, padrao: list[str] | None = None) -> list[str]:
 PORTAL_URL = os.getenv("PORTAL_URL", "").strip()
 PORTAL_USER = os.getenv("PORTAL_USER", "").strip()
 PORTAL_PASSWORD = os.getenv("PORTAL_PASSWORD", "").strip()
+MODO_SIMULADO = _to_bool(os.getenv("MODO_SIMULADO"), padrao=True)
 
 HEADLESS = _to_bool(os.getenv("HEADLESS"), padrao=True)
 TIMEOUT = _to_int(os.getenv("TIMEOUT"), padrao=30)
@@ -65,12 +66,13 @@ def validar_configuracao() -> None:
     """Valida configuracoes essenciais para scraping e execucao."""
     faltando: list[str] = []
 
-    if not PORTAL_URL:
-        faltando.append("PORTAL_URL")
-    if not PORTAL_USER:
-        faltando.append("PORTAL_USER")
-    if not PORTAL_PASSWORD:
-        faltando.append("PORTAL_PASSWORD")
+    if not MODO_SIMULADO:
+        if not PORTAL_URL:
+            faltando.append("PORTAL_URL")
+        if not PORTAL_USER:
+            faltando.append("PORTAL_USER")
+        if not PORTAL_PASSWORD:
+            faltando.append("PORTAL_PASSWORD")
 
     if TIMEOUT <= 0:
         raise ValueError("TIMEOUT deve ser maior que zero.")
@@ -78,5 +80,5 @@ def validar_configuracao() -> None:
     if MODO_EXECUCAO not in {"once", "scheduler"}:
         raise ValueError("MODO_EXECUCAO deve ser 'once' ou 'scheduler'.")
 
-    if faltando:
+    if faltando and not MODO_SIMULADO:
         raise ValueError(f"Configuracao incompleta no .env. Preencha: {', '.join(faltando)}.")
