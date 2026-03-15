@@ -169,7 +169,16 @@ Pipeline automatica em push e pull request:
 - instala dependencias de desenvolvimento;
 - compila modulos Python;
 - executa Ruff (lint minimo de consistencia);
-- executa testes com `pytest`.
+- executa testes em Python 3.11, 3.12 e 3.13;
+- gera artifact de cobertura na execucao Python 3.13.
+
+## Governanca de repositorio
+
+Arquivos de suporte adicionados:
+
+- `.github/dependabot.yml` para atualizacao automatica de dependencias;
+- `.github/ISSUE_TEMPLATE/` para abertura padronizada de bugs e features;
+- `.github/PULL_REQUEST_TEMPLATE.md` para revisao consistente de PRs.
 
 ## Estrategias implementadas
 
