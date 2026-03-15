@@ -1,0 +1,36 @@
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = [
+  ".venv",
+  ".pytest_cache",
+  ".ruff_cache",
+  "__pycache__",
+  "debug",
+  "exports",
+  "logs",
+  ".chrome-cecilia-profile",
+]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.coverage.run]
+branch = true
+source = ["bot", "core", "database"]
+omit = [
+  "*/__init__.py",
+  "bot/whatsapp_web.py",
+  "database/sqlite.py",
+  "database/exportador.py",
+]
+
+[tool.coverage.report]
+skip_covered = false
+show_missing = true
+fail_under = 60
