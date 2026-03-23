@@ -2,31 +2,41 @@
 
 A **CecilIA** e uma assistente academica inspirada na Unisanta.
 
-Esta versao e um **MVP local funcional**: roda no seu computador com dados simulados, processa comandos, gera mensagens elegantes e simula envio no terminal.
+Este projeto esta em uma fase **MVP local funcional** com dados simulados, arquitetura modular plugavel e fluxo pronto para evoluir para portal real e WhatsApp real.
 
-## O que esta versao faz
+## Principais capacidades
 
-- carrega dados mockados realistas de rotina universitaria;
-- filtra aulas por dia e semana;
-- ordena compromissos por horario;
-- normaliza textos (disciplina, docente e sala);
-- detecta conflitos de grade;
-- detecta mudancas de grade (nova/removida/sala/horario);
-- evita envio duplicado de resumo diario;
-- responde comandos no terminal com mensagens no estilo CecilIA.
+- coleta de dados por fonte configuravel (`mock` ou `portal`);
+- coleta opcional de **todos os cursos** no portal (`PORTAL_COLETAR_TODOS_CURSOS=true`);
+- processamento academico (filtros, ordenacao, normalizacao, comparacao e validacao);
+- comandos no terminal com linguagem elegante da CecilIA;
+- envio por canal configuravel (`terminal`, `whatsapp_stub` ou `whatsapp_web`);
+- envio para **multiplos destinos** (aluno + extras + grupos);
+- deduplicacao por tipo de mensagem e janela temporal;
+- persistencia principal em SQLite para snapshots e historico.
 
-## Estrutura
+## Arquitetura
 
 ```text
 cecilia/
 |-- main.py
 |-- config.py
+|-- sources/
+|   |-- base.py
+|   |-- mock.py
+|   |-- portal.py
+|   `-- factory.py
+|-- channels/
+|   |-- base.py
+|   |-- terminal.py
+|   |-- whatsapp_stub.py
+|   |-- whatsapp_web.py
+|   `-- factory.py
 |-- scraper/
-|   |-- driver.py
-|   |-- login.py
 |   |-- grade.py
 |   |-- provas.py
 |   |-- avisos.py
+|   |-- cursos.py
 |   `-- mock_data.py
 |-- core/
 |   |-- filtros.py
@@ -34,7 +44,8 @@ cecilia/
 |   |-- normalizacao.py
 |   |-- comparador.py
 |   |-- validacao.py
-|   `-- templates.py
+|   |-- templates.py
+|   `-- logging_utils.py
 |-- bot/
 |   |-- comandos.py
 |   |-- formatador.py
@@ -44,13 +55,18 @@ cecilia/
 |   |-- modelos.py
 |   |-- repositorio.py
 |   `-- controle_envio.py
-|-- scheduler/
-|   `-- tarefas.py
-|-- logs/
+|-- docs/
+|   |-- architecture.md
+|   `-- adr/
+|       |-- 0001-fontes-e-canais-plugaveis.md
+|       |-- 0002-persistencia-sqlite.md
+|       `-- 0003-deduplicacao-por-janela.md
 `-- tests/
 ```
 
-## Como rodar
+Diagrama tecnico: [docs/architecture.md](docs/architecture.md)
+
+## Configuracao rapida
 
 1. Criar ambiente virtual:
 
@@ -74,17 +90,82 @@ copy .env.example .env
 4. Garantir no `.env`:
 
 ```env
-MODO_SIMULADO=true
+FONTE_DADOS=mock
+CANAL_SAIDA=terminal
+SIMULAR_ENVIO=true
+BANCO_DADOS_PATH=database/cecilia.db
+PORTAL_COLETAR_TODOS_CURSOS=false
+PORTAL_CURSOS_ALVO=*
+DESTINATARIOS_EXTRA=
+DESTINATARIOS_GRUPOS=
+```
+
+Exemplo para grupos de sala:
+
+```env
+CANAL_SAIDA=whatsapp_web
+HEADLESS=false
+DESTINATARIOS_GRUPOS=Engenharia Noturno 2026,Projeto Integrador - Turma A
+```
+
+Modo seguro (sem envio real no WhatsApp):
+
+```env
+CANAL_SAIDA=whatsapp_web
 SIMULAR_ENVIO=true
 ```
 
-5. Rodar:
+Envio real no WhatsApp Web:
+
+```env
+CANAL_SAIDA=whatsapp_web
+SIMULAR_ENVIO=false
+HEADLESS=false
+```
+
+Perfil de navegador dedicado ao WhatsApp (opcional, recomendado para evitar conflito):
+
+```env
+CHROME_FALLBACK_USER_DATA_DIR_WHATSAPP=.chrome-cecilia-profile
+```
+
+Controle de alertas no agendado:
+
+```env
+ENVIAR_ALERTAS_AGENDADOS=false
+```
+
+`false`: envia apenas o resumo principal (recomendado).
+`true`: envia tambem alertas de alteracao/conflito antes do resumo.
+
+## Como executar
+
+Modo interativo (recomendado):
 
 ```bash
 python main.py
 ```
 
-## Comandos disponiveis
+Comando unico:
+
+```bash
+python main.py comando /hoje
+python main.py comando /provas
+```
+
+Compatibilidade:
+
+```bash
+python main.py --comando /semana
+```
+
+Agendador pronto (execucao continua):
+
+```bash
+powershell -ExecutionPolicy Bypass -File .\scripts\iniciar_automatico.ps1 -Horarios "17:00" -Canal "whatsapp_web" -Fonte "portal" -Simulacao
+```
+
+Comandos disponiveis:
 
 - `/hoje`
 - `/amanha`
@@ -94,13 +175,6 @@ python main.py
 - `/ajuda`
 - `/sair`
 
-## Exemplo rapido
-
-```bash
-python main.py --comando /hoje
-python main.py --comando /provas
-```
-
 ## Qualidade
 
 ```bash
@@ -108,11 +182,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1 -ComCobertura
 ```
 
-## Evolucao para WhatsApp real
+## Roadmap tecnico
 
-Quando tiver numero/API dedicada:
+1. Aumentar robustez do seletor de troca de curso para todos os layouts do portal.
+2. Confirmacao de envio no WhatsApp Web por leitura de status da bolha.
+3. Multiusuario com perfil por aluno no SQLite.
+4. API HTTP opcional para painel web.
 
-1. manter `bot/formatador.py` e `core/templates.py` como estao;
-2. trocar apenas `bot/whatsapp.py` por integracao real;
-3. manter `main.py` e `bot/notificacoes.py` com mesma interface de envio;
-4. migrar gradualmente de `scraper/mock_data.py` para coleta real do portal.
+## Decisoes arquiteturais (ADRs)
+
+- [0001 - Fontes e canais plugaveis](docs/adr/0001-fontes-e-canais-plugaveis.md)
+- [0002 - Persistencia em SQLite](docs/adr/0002-persistencia-sqlite.md)
+- [0003 - Deduplicacao por janela](docs/adr/0003-deduplicacao-por-janela.md)

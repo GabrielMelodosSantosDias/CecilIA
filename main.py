@@ -1,180 +1,207 @@
-"""Entrada principal da CecilIA em modo local/simulado."""
+"""Entrada principal da CecilIA (MVP local com arquitetura plugavel)."""
 
 from __future__ import annotations
 
 import argparse
 import logging
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from typing import Any
 
 from bot.comandos import COMANDOS_SUPORTADOS, processar_comando
 from bot.formatador import formatar_mensagem_erro
 from bot.notificacoes import GerenciadorNotificacoes
-from bot.whatsapp import enviar_mensagem
-from config import DESTINATARIO_PADRAO, LOG_DIR, MODO_SIMULADO, SIMULAR_ENVIO, validar_configuracao
+from channels import criar_canal_saida
+from config import (
+    BANCO_DADOS_PATH,
+    CANAL_SAIDA,
+    DESTINATARIOS_EXTRA,
+    DESTINATARIOS_GRUPOS,
+    DESTINATARIO_PADRAO,
+    ENVIAR_ALERTAS_AGENDADOS,
+    EXPORT_DIR,
+    FONTE_DADOS,
+    HORARIOS_AGENDADOS,
+    LOG_BACKUP_COUNT,
+    LOG_DIR,
+    LOG_JSON,
+    LOG_LEVEL,
+    LOG_MAX_BYTES,
+    SIMULAR_ENVIO,
+    modo_scheduler_ativo,
+    validar_configuracao,
+)
 from core.comparador import detectar_mudancas_grade
 from core.filtros import filtrar_aulas_do_dia
+from core.logging_utils import configurar_logging
 from core.templates import template_alteracao_detectada, template_conflito_grade
 from core.validacao import detectar_conflitos_grade
+from database.controle_envio import ControleEnvio
 from database.repositorio import RepositorioAcademico
-from scraper.avisos import coletar_avisos, coletar_avisos_simulados
-from scraper.driver import criar_driver
-from scraper.grade import coletar_grade, coletar_grade_simulada
-from scraper.login import fazer_login
-from scraper.mock_data import carregar_contexto_simulado
-from scraper.provas import coletar_provas, coletar_provas_simuladas
+from scheduler.tarefas import executar_tarefas_agendadas
+from sources import ContextoAcademico, criar_fonte_dados
+from scraper.grade import coletar_grade_simulada
 
 
 def _imprimir_seguro(texto: str) -> None:
-    """Imprime texto com fallback para terminais sem suporte a unicode."""
     try:
         print(texto)
     except UnicodeEncodeError:
         print((texto or "").encode("cp1252", errors="replace").decode("cp1252"))
 
 
-def configurar_logs() -> None:
-    """Configura logs em terminal e arquivo local."""
-    Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
-    arquivo_log = Path(LOG_DIR) / "cecilia.log"
+def _fechar_recurso(recurso: Any) -> None:
+    fechar = getattr(recurso, "fechar", None)
+    if callable(fechar):
+        try:
+            fechar()
+        except Exception as erro:  # noqa: BLE001
+            logging.warning("Falha ao fechar recurso: %s", erro)
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-        handlers=[logging.FileHandler(arquivo_log, encoding="utf-8"), logging.StreamHandler()],
-    )
+
+def _resolver_destinatarios(destino_cli: str) -> list[str]:
+    """Monta lista final de destinos, com deduplicacao preservando ordem."""
+    destino_unico = (destino_cli or "").strip()
+    if destino_unico:
+        return [destino_unico]
+
+    base = DESTINATARIO_PADRAO or "aluno_teste"
+    candidatos = [base, *DESTINATARIOS_EXTRA, *DESTINATARIOS_GRUPOS]
+
+    destinos: list[str] = []
+    vistos: set[str] = set()
+    for item in candidatos:
+        valor = (item or "").strip()
+        if not valor:
+            continue
+        chave = valor.casefold()
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        destinos.append(valor)
+
+    return destinos or ["aluno_teste"]
 
 
 def _chave_duplicidade(comando: str, data_referencia: date) -> tuple[str, bool]:
-    """Retorna chave e regra de duplicidade para o comando informado."""
     data_iso = data_referencia.strftime("%Y-%m-%d")
     cmd = (comando or "").strip().lower()
 
     if cmd == "/hoje":
         return f"resumo_dia:{data_iso}", True
-    if cmd == "/semana":
-        return f"resumo_semana:{data_iso}", False
     if cmd == "/amanha":
-        return f"resumo_amanha:{(data_referencia + timedelta(days=1)).strftime('%Y-%m-%d')}", False
+        return f"resumo_amanha:{(data_referencia + timedelta(days=1)).strftime('%Y-%m-%d')}", True
+    if cmd == "/semana":
+        return f"resumo_semana:{data_iso}", True
     if cmd == "/proxima":
-        return f"proxima_aula:{data_iso}", False
+        return f"proxima_aula:{data_iso}", True
     if cmd == "/provas":
-        return f"provas:{data_iso}", False
+        return f"provas:{data_iso}", True
     if cmd == "/ajuda":
         return f"ajuda:{data_iso}", False
-
     return f"comando:{cmd or 'vazio'}:{data_iso}", False
 
 
 def _publicar_mensagem(
     notificador: GerenciadorNotificacoes,
-    destinatario: str,
+    destinatarios: list[str],
     chave: str,
     mensagem: str,
     controlar_duplicidade: bool,
-) -> dict[str, str | bool]:
-    """Publica mensagem final para o usuario (simulada no terminal)."""
-    if not SIMULAR_ENVIO:
-        print("\n================ MENSAGEM GERADA ================")
-        print(mensagem)
-        print("=================================================\n")
-        return {"enviado": False, "motivo": "simulacao_desativada"}
+) -> dict[str, Any]:
+    # Para WhatsApp Web, SIMULAR_ENVIO=true nao dispara envio real.
+    if SIMULAR_ENVIO and getattr(notificador.canal, "nome", "") == "whatsapp_web":
+        resultados: dict[str, dict[str, Any]] = {}
+        for destino in destinatarios:
+            _imprimir_seguro("\n================ PREVIEW (SIMULACAO) ================")
+            _imprimir_seguro(f"Destino: {destino}")
+            _imprimir_seguro("------------------------------------------------------")
+            _imprimir_seguro(mensagem)
+            _imprimir_seguro("======================================================\n")
+            resultados[destino] = {"enviado": False, "motivo": "simulado", "destinatario": destino}
 
-    if controlar_duplicidade:
-        return notificador.enviar_com_controle(destinatario, chave, mensagem)
+        return {
+            "enviado": False,
+            "simulado": True,
+            "total_destinos": len(destinatarios),
+            "enviados": 0,
+            "falhas": 0,
+            "resultados": resultados,
+        }
 
-    return enviar_mensagem(destinatario, mensagem)
+    resultados: dict[str, dict[str, Any]] = {}
+    total_enviados = 0
+    total_falhas = 0
 
+    for destinatario in destinatarios:
+        if controlar_duplicidade:
+            resultado = notificador.enviar_com_controle(
+                destinatario=destinatario,
+                chave=chave,
+                mensagem=mensagem,
+            )
+        else:
+            resultado = notificador.enviar_sem_controle(
+                destinatario=destinatario, mensagem=mensagem
+            )
 
-def _carregar_contexto_real(data_referencia: date) -> dict:
-    """Carrega contexto real via portal (modo futuro)."""
-    driver = criar_driver()
-    try:
-        fazer_login(driver)
-        aulas = coletar_grade(driver, data_referencia)
-        provas = coletar_provas(driver)
-        avisos = coletar_avisos(driver)
-    finally:
-        driver.quit()
+        resultados[destinatario] = resultado
+        if bool(resultado.get("enviado")):
+            total_enviados += 1
+        else:
+            total_falhas += 1
 
     return {
-        "data_referencia": data_referencia,
-        "aulas": aulas,
-        "provas": provas,
-        "avisos": avisos,
+        "enviado": total_enviados > 0,
+        "total_destinos": len(destinatarios),
+        "enviados": total_enviados,
+        "falhas": total_falhas,
+        "resultados": resultados,
     }
 
 
-def _carregar_contexto_simulado(data_referencia: date, versao_mock: str) -> dict:
-    """Carrega contexto simulado para execucao local."""
-    contexto = carregar_contexto_simulado(data_referencia=data_referencia, versao=versao_mock)
-    # Mantem funcoes dedicadas de cada modulo para facilitar evolucao modular.
-    contexto["aulas"] = coletar_grade_simulada(data_referencia, versao=versao_mock)
-    contexto["provas"] = coletar_provas_simuladas(data_referencia)
-    contexto["avisos"] = coletar_avisos_simulados(data_referencia)
-    return contexto
-
-
-def carregar_contexto_academico(data_referencia: date, versao_mock: str) -> dict:
-    """Escolhe entre carregamento simulado ou real."""
-    if MODO_SIMULADO:
-        logging.info("Modo simulado ativo. Portal real nao sera acessado.")
-        return _carregar_contexto_simulado(data_referencia, versao_mock)
-
-    logging.info("Modo real ativo. Conectando ao portal academico.")
-    return _carregar_contexto_real(data_referencia)
-
-
-def _logar_filtros(comando: str, contexto: dict) -> None:
-    """Loga quantidade de eventos por filtro aplicado."""
-    data_ref = contexto["data_referencia"]
-    aulas = contexto.get("aulas", [])
+def _logar_filtros(comando: str, contexto: ContextoAcademico) -> None:
     cmd = (comando or "").strip().lower()
-
     if cmd == "/hoje":
-        qtd = len(filtrar_aulas_do_dia(aulas, data_ref))
-        logging.info("Filtro /hoje aplicado. Aulas encontradas: %s", qtd)
+        qtd = len(filtrar_aulas_do_dia(contexto.aulas, contexto.data_referencia))
+        logging.info("Filtro /hoje aplicado | aulas=%s", qtd)
     elif cmd == "/amanha":
-        qtd = len(filtrar_aulas_do_dia(aulas, data_ref + timedelta(days=1)))
-        logging.info("Filtro /amanha aplicado. Aulas encontradas: %s", qtd)
-    elif cmd == "/semana":
-        logging.info("Filtro /semana aplicado sobre %s aulas totais.", len(aulas))
-    elif cmd == "/provas":
-        logging.info(
-            "Filtro /provas aplicado. Provas encontradas: %s", len(contexto.get("provas", []))
+        qtd = len(
+            filtrar_aulas_do_dia(contexto.aulas, contexto.data_referencia + timedelta(days=1))
         )
+        logging.info("Filtro /amanha aplicado | aulas=%s", qtd)
+    elif cmd == "/semana":
+        logging.info("Filtro /semana aplicado | aulas_totais=%s", len(contexto.aulas))
+    elif cmd == "/provas":
+        logging.info("Filtro /provas aplicado | provas=%s", len(contexto.provas))
 
 
-def _publicar_alertas_contexto(
+def _alertas_contexto(
     repo: RepositorioAcademico,
     notificador: GerenciadorNotificacoes,
-    destinatario: str,
-    contexto: dict,
+    destinatarios: list[str],
+    contexto: ContextoAcademico,
     versao_mock: str,
+    tipo_fonte: str,
 ) -> None:
-    """Publica alertas de conflito e alteracoes detectadas."""
-    data_ref = contexto["data_referencia"]
-    aulas_atuais = contexto.get("aulas", [])
-
     grade_anterior = repo.carregar_grade()
-    if not grade_anterior and MODO_SIMULADO:
-        grade_anterior = coletar_grade_simulada(data_ref, versao="anterior")
+    if not grade_anterior and tipo_fonte == "mock":
+        grade_anterior = coletar_grade_simulada(contexto.data_referencia, versao="anterior")
         if versao_mock == "anterior":
             grade_anterior = []
 
-    mudancas = detectar_mudancas_grade(grade_anterior, aulas_atuais)
-    conflitos = detectar_conflitos_grade(aulas_atuais)
+    mudancas = detectar_mudancas_grade(grade_anterior, contexto.aulas)
+    conflitos = detectar_conflitos_grade(contexto.aulas)
 
     logging.info(
-        "Analise de mudancas: novas=%s removidas=%s sala=%s horario=%s",
+        "Analise de mudancas | novas=%s removidas=%s sala=%s horario=%s",
         len(mudancas.get("novas_aulas", [])),
         len(mudancas.get("aulas_removidas", [])),
         len(mudancas.get("alteracoes_sala", [])),
         len(mudancas.get("alteracoes_horario", [])),
     )
-    logging.info("Analise de conflitos: %s conflito(s) detectado(s).", len(conflitos))
+    logging.info("Analise de conflitos | total=%s", len(conflitos))
 
+    data_iso = contexto.data_referencia.strftime("%Y-%m-%d")
     if any(
         [
             mudancas.get("novas_aulas"),
@@ -183,76 +210,72 @@ def _publicar_alertas_contexto(
             mudancas.get("alteracoes_horario"),
         ]
     ):
-        chave = f"alteracoes:{data_ref.strftime('%Y-%m-%d')}"
-        mensagem = template_alteracao_detectada(mudancas)
         resultado = _publicar_mensagem(
             notificador=notificador,
-            destinatario=destinatario,
-            chave=chave,
-            mensagem=mensagem,
+            destinatarios=destinatarios,
+            chave=f"alteracoes:{data_iso}",
+            mensagem=template_alteracao_detectada(mudancas),
             controlar_duplicidade=True,
         )
-        logging.info("Alerta de alteracoes enviado: %s", resultado)
+        logging.info("Alerta de alteracoes | status=%s", resultado)
 
     if conflitos:
-        chave = f"conflitos:{data_ref.strftime('%Y-%m-%d')}"
-        mensagem = template_conflito_grade(conflitos)
         resultado = _publicar_mensagem(
             notificador=notificador,
-            destinatario=destinatario,
-            chave=chave,
-            mensagem=mensagem,
+            destinatarios=destinatarios,
+            chave=f"conflitos:{data_iso}",
+            mensagem=template_conflito_grade(conflitos),
             controlar_duplicidade=True,
         )
-        logging.info("Alerta de conflito enviado: %s", resultado)
+        logging.info("Alerta de conflito | status=%s", resultado)
 
 
 def _executar_comando(
     comando: str,
-    contexto: dict,
+    contexto: ContextoAcademico,
     notificador: GerenciadorNotificacoes,
-    destinatario: str,
+    destinatarios: list[str],
     repo: RepositorioAcademico,
     horario_atual: str | None = None,
+    aplicar_controle_duplicidade: bool = False,
 ) -> None:
-    """Processa comando e publica a mensagem final para o usuario."""
     cmd = (comando or "").strip().lower()
     _logar_filtros(cmd, contexto)
 
     mensagem = processar_comando(
         comando=cmd,
-        contexto=contexto,
+        contexto=contexto.para_dict(),
         horario_atual=horario_atual,
     )
-    chave, controlar_duplicidade = _chave_duplicidade(cmd, contexto["data_referencia"])
+    chave, controlar_duplicidade = _chave_duplicidade(cmd, contexto.data_referencia)
+    controlar_duplicidade = controlar_duplicidade and aplicar_controle_duplicidade
 
     resultado = _publicar_mensagem(
         notificador=notificador,
-        destinatario=destinatario,
+        destinatarios=destinatarios,
         chave=chave,
         mensagem=mensagem,
         controlar_duplicidade=controlar_duplicidade,
     )
-    logging.info("Resposta de comando enviada: comando=%s status=%s", cmd, resultado)
+    logging.info("Resposta enviada | comando=%s status=%s", cmd, resultado)
 
     repo.registrar_execucao(
         {
             "comando": cmd,
-            "data_referencia": contexto["data_referencia"].strftime("%d/%m/%Y"),
-            "total_aulas": len(contexto.get("aulas", [])),
-            "total_provas": len(contexto.get("provas", [])),
-            "total_avisos": len(contexto.get("avisos", [])),
+            "data_referencia": contexto.data_referencia.strftime("%d/%m/%Y"),
+            "total_aulas": len(contexto.aulas),
+            "total_provas": len(contexto.provas),
+            "total_avisos": len(contexto.avisos),
         }
     )
 
 
 def _loop_interativo(
-    contexto: dict,
+    contexto: ContextoAcademico,
     notificador: GerenciadorNotificacoes,
-    destinatario: str,
+    destinatarios: list[str],
     repo: RepositorioAcademico,
 ) -> int:
-    """Executa loop interativo de comandos no terminal."""
     _imprimir_seguro("\n📚 CecilIA iniciada em modo local.")
     _imprimir_seguro("Comandos: /hoje /amanha /semana /proxima /provas /ajuda")
     _imprimir_seguro("Para sair, use: /sair\n")
@@ -266,104 +289,203 @@ def _loop_interativo(
 
         if not comando:
             continue
-
         if comando.lower() in {"/sair", "sair", "exit", "quit"}:
             _imprimir_seguro("✅ Sessao encerrada.")
             return 0
-
         try:
-            _executar_comando(comando, contexto, notificador, destinatario, repo)
+            _executar_comando(comando, contexto, notificador, destinatarios, repo)
         except Exception as erro:  # noqa: BLE001
-            logging.exception("Falha ao processar comando %s: %s", comando, erro)
-            mensagem_erro = formatar_mensagem_erro()
+            logging.exception("Falha ao processar comando | comando=%s erro=%s", comando, erro)
             _publicar_mensagem(
                 notificador=notificador,
-                destinatario=destinatario,
+                destinatarios=destinatarios,
                 chave=f"erro:{datetime.now().strftime('%Y-%m-%d')}",
-                mensagem=mensagem_erro,
-                controlar_duplicidade=False,
+                mensagem=formatar_mensagem_erro(),
+                controlar_duplicidade=True,
             )
 
 
 def _parse_args() -> argparse.Namespace:
-    """Le argumentos da execucao local."""
-    parser = argparse.ArgumentParser(description="CecilIA - Assistente academica (modo local)")
-    parser.add_argument(
-        "--comando", type=str, default="", help="Executa um comando especifico e encerra"
-    )
-    parser.add_argument("--destinatario", type=str, default="", help="Destino simulado da mensagem")
-    parser.add_argument("--hora-atual", type=str, default="", help="Horario para /proxima (HH:MM)")
+    parser = argparse.ArgumentParser(description="CecilIA - Assistente academica local")
+    parser.add_argument("--destinatario", type=str, default="", help="Destino simulado")
     parser.add_argument(
         "--versao-mock",
         type=str,
         default="atual",
         choices=["atual", "anterior"],
-        help="Escolhe conjunto de dados simulados",
+        help="Cenario de mock",
     )
+
+    parser.add_argument(
+        "--comando", type=str, default="", help="Compatibilidade: executa comando unico"
+    )
+    parser.add_argument("--hora-atual", type=str, default="", help="Horario para /proxima (HH:MM)")
+
+    subparsers = parser.add_subparsers(dest="submodo")
+    parser_comando = subparsers.add_parser("comando", help="Executa um comando e encerra")
+    parser_comando.add_argument("valor", type=str, help="Comando (/hoje, /semana...)")
+    parser_comando.add_argument("--hora-atual", type=str, default="", help="Horario para /proxima")
+
+    subparsers.add_parser("interativo", help="Inicia modo interativo (padrao)")
+    subparsers.add_parser("listar-comandos", help="Lista comandos disponiveis")
+
     return parser.parse_args()
 
 
+def _resolver_comando_cli(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    if args.submodo == "listar-comandos":
+        return "listar-comandos", None
+    if args.submodo == "comando":
+        return (args.valor or "").strip(), (args.hora_atual or "").strip() or None
+    if (args.comando or "").strip():
+        return (args.comando or "").strip(), (args.hora_atual or "").strip() or None
+    return None, None
+
+
+def _carregar_contexto(
+    fonte,
+    data_ref: date,
+    versao_mock: str,
+    repo: RepositorioAcademico,
+    controle: ControleEnvio,
+    notificador: GerenciadorNotificacoes,
+    destinatarios: list[str],
+    enviar_alertas: bool = True,
+) -> ContextoAcademico:
+    contexto = fonte.carregar_contexto(data_ref, versao_mock=versao_mock)
+
+    logging.info(
+        "Contexto carregado | aulas=%s provas=%s avisos=%s export_dir=%s",
+        len(contexto.aulas),
+        len(contexto.provas),
+        len(contexto.avisos),
+        EXPORT_DIR,
+    )
+
+    if enviar_alertas:
+        _alertas_contexto(
+            repo=repo,
+            notificador=notificador,
+            destinatarios=destinatarios,
+            contexto=contexto,
+            versao_mock=versao_mock,
+            tipo_fonte=fonte.nome,
+        )
+
+    repo.salvar_grade(contexto.aulas)
+    repo.salvar_provas(contexto.provas)
+    repo.salvar_avisos(contexto.avisos)
+    controle.limpar_registros_antigos()
+    return contexto
+
+
 def main() -> int:
-    """Executa CecilIA em modo local com dados simulados."""
-    configurar_logs()
     args = _parse_args()
-
-    comando = (args.comando or "").strip()
-    destinatario = (args.destinatario or "").strip() or DESTINATARIO_PADRAO or "aluno_teste"
-    hora_atual = (args.hora_atual or "").strip() or None
-    versao_mock = (args.versao_mock or "atual").strip().lower()
-    data_referencia = datetime.now().date()
-
-    notificador = GerenciadorNotificacoes()
-    repo = RepositorioAcademico()
+    configurar_logging(
+        pasta_logs=LOG_DIR,
+        nivel=LOG_LEVEL,
+        usar_json=LOG_JSON,
+        max_bytes=LOG_MAX_BYTES,
+        backups=LOG_BACKUP_COUNT,
+    )
 
     try:
         validar_configuracao()
-        logging.info("Inicializando CecilIA.")
-        contexto = carregar_contexto_academico(data_referencia, versao_mock)
+    except Exception as erro:  # noqa: BLE001
+        logging.exception("Configuracao invalida | erro=%s", erro)
+        return 1
 
+    destinatarios = _resolver_destinatarios(args.destinatario)
+    versao_mock = (args.versao_mock or "atual").strip().lower()
+    comando_unico, hora_atual = _resolver_comando_cli(args)
+    forcar_interativo = args.submodo == "interativo"
+
+    if comando_unico == "listar-comandos":
+        _imprimir_seguro(
+            "Comandos disponiveis: " + ", ".join(sorted(COMANDOS_SUPORTADOS)) + ", /sair"
+        )
+        return 0
+
+    fonte = criar_fonte_dados(FONTE_DADOS)
+    canal = criar_canal_saida(CANAL_SAIDA)
+    repo = RepositorioAcademico(caminho_banco=BANCO_DADOS_PATH)
+    controle = ControleEnvio(caminho_banco=BANCO_DADOS_PATH)
+    notificador = GerenciadorNotificacoes(canal=canal, controle_envio=controle)
+
+    try:
         logging.info(
-            "Eventos carregados: aulas=%s, provas=%s, avisos=%s",
-            len(contexto.get("aulas", [])),
-            len(contexto.get("provas", [])),
-            len(contexto.get("avisos", [])),
+            "Inicializando CecilIA | fonte=%s canal=%s simular_envio=%s destinos=%s",
+            fonte.nome,
+            canal.nome,
+            SIMULAR_ENVIO,
+            ", ".join(destinatarios),
         )
 
-        _publicar_alertas_contexto(
-            repo=repo,
-            notificador=notificador,
-            destinatario=destinatario,
-            contexto=contexto,
+        if modo_scheduler_ativo() and not comando_unico and not forcar_interativo:
+            logging.info("Modo scheduler ativo. Horarios: %s", ", ".join(HORARIOS_AGENDADOS))
+
+            def _callback_scheduler() -> int:
+                try:
+                    data_ref = datetime.now().date()
+                    contexto_local = _carregar_contexto(
+                        fonte=fonte,
+                        data_ref=data_ref,
+                        versao_mock=versao_mock,
+                        repo=repo,
+                        controle=controle,
+                        notificador=notificador,
+                        destinatarios=destinatarios,
+                        enviar_alertas=ENVIAR_ALERTAS_AGENDADOS,
+                    )
+                    _executar_comando(
+                        comando="/hoje",
+                        contexto=contexto_local,
+                        notificador=notificador,
+                        destinatarios=destinatarios,
+                        repo=repo,
+                        aplicar_controle_duplicidade=True,
+                    )
+                    return 0
+                except Exception as erro:  # noqa: BLE001
+                    logging.exception("Falha na execucao agendada | erro=%s", erro)
+                    _publicar_mensagem(
+                        notificador=notificador,
+                        destinatarios=destinatarios,
+                        chave=f"erro:{datetime.now().strftime('%Y-%m-%d')}",
+                        mensagem=formatar_mensagem_erro(),
+                        controlar_duplicidade=True,
+                    )
+                    return 1
+
+            executar_tarefas_agendadas(_callback_scheduler, HORARIOS_AGENDADOS)
+            return 0
+
+        data_ref = datetime.now().date()
+        contexto = _carregar_contexto(
+            fonte=fonte,
+            data_ref=data_ref,
             versao_mock=versao_mock,
+            repo=repo,
+            controle=controle,
+            notificador=notificador,
+            destinatarios=destinatarios,
+            enviar_alertas=not bool(comando_unico),
         )
 
-        repo.salvar_grade(contexto.get("aulas", []))
-        repo.salvar_provas(contexto.get("provas", []))
-        repo.salvar_avisos(contexto.get("avisos", []))
-
-        if comando:
+        if comando_unico:
             _executar_comando(
-                comando=comando,
+                comando=comando_unico,
                 contexto=contexto,
                 notificador=notificador,
-                destinatario=destinatario,
+                destinatarios=destinatarios,
                 repo=repo,
                 horario_atual=hora_atual,
             )
             return 0
 
-        return _loop_interativo(contexto, notificador, destinatario, repo)
-
-    except Exception as erro:  # noqa: BLE001
-        logging.exception("Falha na execucao da CecilIA: %s", erro)
-        _publicar_mensagem(
-            notificador=notificador,
-            destinatario=destinatario,
-            chave=f"erro:{datetime.now().strftime('%Y-%m-%d')}",
-            mensagem=formatar_mensagem_erro(),
-            controlar_duplicidade=False,
-        )
-        return 1
+        return _loop_interativo(contexto, notificador, destinatarios, repo)
+    finally:
+        _fechar_recurso(canal)
 
 
 if __name__ == "__main__":

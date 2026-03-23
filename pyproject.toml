@@ -22,15 +22,16 @@ addopts = "-q"
 
 [tool.coverage.run]
 branch = true
-source = ["bot", "core", "database"]
+source = ["bot", "core", "database", "channels", "sources"]
 omit = [
   "*/__init__.py",
   "bot/whatsapp_web.py",
   "database/sqlite.py",
   "database/exportador.py",
+  "sources/portal.py",
 ]
 
 [tool.coverage.report]
 skip_covered = false
 show_missing = true
-fail_under = 60
+fail_under = 80

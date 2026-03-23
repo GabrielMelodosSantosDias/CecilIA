@@ -1,14 +1,12 @@
-"""Testes de persistencia local em JSON/JSONL."""
+"""Testes do repositorio SQLite de snapshots e historico."""
 
 from __future__ import annotations
-
-import json
 
 from database.repositorio import RepositorioAcademico
 
 
 def test_repositorio_salva_e_carrega_estados(tmp_path) -> None:
-    repo = RepositorioAcademico(pasta_base=str(tmp_path))
+    repo = RepositorioAcademico(caminho_banco=str(tmp_path / "cecilia.db"))
 
     grade = [{"disciplina": "Fisica"}]
     provas = [{"descricao": "P1"}]
@@ -23,15 +21,13 @@ def test_repositorio_salva_e_carrega_estados(tmp_path) -> None:
     assert repo.carregar_avisos() == avisos
 
 
-def test_repositorio_registra_execucao_em_jsonl(tmp_path) -> None:
-    repo = RepositorioAcademico(pasta_base=str(tmp_path))
-
+def test_repositorio_registra_execucao_e_lista(tmp_path) -> None:
+    repo = RepositorioAcademico(caminho_banco=str(tmp_path / "cecilia.db"))
     repo.registrar_execucao({"comando": "/hoje", "total_aulas": 2})
+    repo.registrar_execucao({"comando": "/provas", "total_provas": 1})
 
-    linhas = repo.arquivo_historico.read_text(encoding="utf-8").splitlines()
-    assert len(linhas) == 1
-
-    item = json.loads(linhas[0])
-    assert item["comando"] == "/hoje"
-    assert item["total_aulas"] == 2
-    assert "registrado_em" in item
+    historico = repo.listar_execucoes(limite=10)
+    assert len(historico) == 2
+    assert historico[0]["comando"] == "/provas"
+    assert historico[1]["comando"] == "/hoje"
+    assert "registrado_em" in historico[0]

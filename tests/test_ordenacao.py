@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.ordenacao import obter_proxima_aula, ordenar_aulas_por_horario
+from core.ordenacao import horario_atual_local, obter_proxima_aula, ordenar_aulas_por_horario
 
 
 def test_ordenar_aulas_por_horario_usa_hora_inicio_ou_horario() -> None:
@@ -36,3 +36,9 @@ def test_obter_proxima_aula_retorna_primeira_futura(aulas_exemplo: list[dict[str
     assert proxima is not None
     assert proxima["hora_inicio"] == "20:00"
     assert "Introducao" in proxima["disciplina"]
+
+
+def test_horario_atual_local_formato_hh_mm() -> None:
+    horario = horario_atual_local()
+    assert len(horario) == 5
+    assert horario[2] == ":"

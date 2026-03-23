@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from bot.formatador import (
+    formatar_mensagem_ajuda,
+    formatar_mensagem_erro,
     formatar_mensagem_hoje,
+    formatar_mensagem_provas,
     formatar_mensagem_proxima,
+    formatar_mensagem_semana,
 )
 from core.normalizacao import remover_acentos
 
@@ -56,3 +60,20 @@ def test_formatar_mensagem_hoje_sem_aulas() -> None:
 
     assert "agenda de hoje" in limpo
     assert "nao encontrei aulas programadas" in limpo
+
+
+def test_formatar_mensagem_semana_retorna_periodo(aulas_exemplo: list[dict[str, str]]) -> None:
+    mensagem = formatar_mensagem_semana(aulas_exemplo, "15/03/2026")
+    assert "Semana acadêmica" in mensagem
+
+
+def test_formatar_mensagem_provas_vazio() -> None:
+    mensagem = formatar_mensagem_provas([])
+    assert "não encontrei provas cadastradas" in mensagem.lower()
+
+
+def test_formatar_mensagem_ajuda_e_erro() -> None:
+    ajuda = formatar_mensagem_ajuda()
+    erro = formatar_mensagem_erro()
+    assert "/hoje" in ajuda
+    assert "não consegui consultar" in erro.lower()

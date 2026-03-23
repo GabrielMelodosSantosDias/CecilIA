@@ -1,58 +1,75 @@
-"""Camada de notificacoes da CecilIA com controle de duplicidade."""
+"""Camada de notificacoes da CecilIA com controle avancado de duplicidade."""
 
 from __future__ import annotations
 
-from bot.whatsapp import enviar_mensagem
+from channels.base import CanalMensagem
+from channels.terminal import CanalTerminal
 from database.controle_envio import ControleEnvio
+
+JANELA_PADRAO_MINUTOS = 60
+REGRAS_JANELA_MINUTOS = {
+    "resumo_dia": 24 * 60,
+    "resumo_amanha": 12 * 60,
+    "resumo_semana": 6 * 60,
+    "proxima_aula": 45,
+    "provas": 6 * 60,
+    "alteracoes": 4 * 60,
+    "conflitos": 6 * 60,
+    "erro": 30,
+    "ajuda": 5,
+}
 
 
 class GerenciadorNotificacoes:
-    """Envia notificacoes simuladas com controle de repeticao."""
+    """Orquestra envio por canal com deduplicacao por janela temporal."""
 
-    def __init__(self, controle_envio: ControleEnvio | None = None) -> None:
+    def __init__(
+        self,
+        canal: CanalMensagem | None = None,
+        controle_envio: ControleEnvio | None = None,
+    ) -> None:
+        self.canal = canal or CanalTerminal()
         self.controle = controle_envio or ControleEnvio()
 
     @staticmethod
-    def _chave_por_destinatario(destinatario: str, chave: str) -> str:
-        """Isola controle de duplicidade por destinatario."""
-        return f"{(destinatario or '').strip().lower()}::{(chave or '').strip()}"
+    def _tipo_da_chave(chave: str) -> str:
+        return (chave or "geral").split(":", 1)[0].strip().lower() or "geral"
+
+    def _janela_para_chave(self, chave: str) -> int:
+        tipo = self._tipo_da_chave(chave)
+        return REGRAS_JANELA_MINUTOS.get(tipo, JANELA_PADRAO_MINUTOS)
 
     def enviar_com_controle(
-        self, destinatario: str, chave: str, mensagem: str
+        self,
+        destinatario: str,
+        chave: str,
+        mensagem: str,
+        janela_minutos: int | None = None,
     ) -> dict[str, str | bool]:
-        """Envia mensagem apenas se hash ainda nao foi registrado para a chave."""
-        chave_controle = self._chave_por_destinatario(destinatario, chave)
-
-        if self.controle.ja_enviado(chave_controle, mensagem):
+        """Envia apenas se nao houver duplicidade dentro da janela configurada."""
+        janela = janela_minutos or self._janela_para_chave(chave)
+        if self.controle.ja_enviado(
+            chave=chave,
+            mensagem=mensagem,
+            destinatario=destinatario,
+            janela_minutos=janela,
+        ):
             return {
                 "enviado": False,
                 "motivo": "duplicado",
                 "chave": chave,
+                "janela_minutos": janela,
             }
 
-        resultado = enviar_mensagem(destinatario, mensagem)
+        resultado = self.canal.enviar(destinatario, mensagem)
         if resultado.get("enviado"):
-            self.controle.registrar_envio(chave_controle, mensagem)
-
+            self.controle.registrar_envio(
+                chave=chave,
+                mensagem=mensagem,
+                destinatario=destinatario,
+            )
         return resultado
 
-    def enviar_resumo_diario(
-        self, destinatario: str, data_referencia: str, mensagem: str
-    ) -> dict[str, str | bool]:
-        """Envia resumo diário com chave fixa de data."""
-        chave = f"resumo_dia:{data_referencia}"
-        return self.enviar_com_controle(destinatario, chave, mensagem)
-
-    def enviar_alerta_alteracao(
-        self, destinatario: str, data_referencia: str, mensagem: str
-    ) -> dict[str, str | bool]:
-        """Envia alerta de alterações com chave de data."""
-        chave = f"alteracao_grade:{data_referencia}"
-        return self.enviar_com_controle(destinatario, chave, mensagem)
-
-    def enviar_alerta_conflito(
-        self, destinatario: str, data_referencia: str, mensagem: str
-    ) -> dict[str, str | bool]:
-        """Envia alerta de conflito de grade."""
-        chave = f"conflito_grade:{data_referencia}"
-        return self.enviar_com_controle(destinatario, chave, mensagem)
+    def enviar_sem_controle(self, destinatario: str, mensagem: str) -> dict[str, str | bool]:
+        """Envia mensagem sem deduplicacao."""
+        return self.canal.enviar(destinatario, mensagem)
