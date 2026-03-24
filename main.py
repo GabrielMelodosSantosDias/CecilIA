@@ -469,7 +469,7 @@ def main() -> int:
             controle=controle,
             notificador=notificador,
             destinatarios=destinatarios,
-            enviar_alertas=not bool(comando_unico),
+            enviar_alertas=False,
         )
 
         if comando_unico:

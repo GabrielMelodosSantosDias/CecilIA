@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+import logging
 import re
 
 from core.normalizacao import normalizar_aula
@@ -48,13 +49,29 @@ def _adaptar_aula_bruta(aula: dict, data_referencia: date) -> dict[str, str]:
     item = normalizar_aula(aula)
 
     data = item.get("data") or _extrair_data_unica(item.get("data_horario") or "")
-    if not data and item.get("coluna_selecionada") == "true":
-        data = data_referencia.strftime("%d/%m/%Y")
     if not data:
         data = _data_da_semana(item.get("dia_semana") or "", data_referencia)
+    if not data and item.get("coluna_selecionada") == "true":
+        data = data_referencia.strftime("%d/%m/%Y")
 
     item["data"] = data
     return item
+
+
+def _aula_valida(item: dict[str, str]) -> bool:
+    """Descarta registros incompletos que nao representam aula real."""
+    disciplina = (item.get("disciplina") or "").strip().lower()
+    data = (item.get("data") or "").strip()
+    hora_inicio = (item.get("hora_inicio") or "").strip()
+    hora_fim = (item.get("hora_fim") or "").strip()
+
+    if not disciplina or disciplina == "disciplina não informada":
+        return False
+    if not data:
+        return False
+    if not hora_inicio and not hora_fim:
+        return False
+    return True
 
 
 def coletar_grade(driver, data_referencia: date | None = None) -> list[dict[str, str]]:
@@ -67,8 +84,17 @@ def coletar_grade(driver, data_referencia: date | None = None) -> list[dict[str,
     horarios = coletar_horarios(driver)
     horarios = normalizar_horarios(horarios)
     horarios = deduplicar_horarios(horarios)
+    adaptadas = [_adaptar_aula_bruta(aula, referencia) for aula in horarios]
+    validas = [aula for aula in adaptadas if _aula_valida(aula)]
 
-    return [_adaptar_aula_bruta(aula, referencia) for aula in horarios]
+    descartadas = len(adaptadas) - len(validas)
+    if descartadas > 0:
+        logging.info(
+            "Registros descartados na grade por incompletude | total=%s",
+            descartadas,
+        )
+
+    return validas
 
 
 def coletar_grade_simulada(

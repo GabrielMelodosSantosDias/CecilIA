@@ -159,6 +159,27 @@ Compatibilidade:
 python main.py --comando /semana
 ```
 
+### WhatsApp Web via Node.js (bootstrap)
+
+Instalar dependencias Node:
+
+```bash
+npm install
+```
+
+Iniciar o bot WhatsApp (usa `index.js` + ponte `bridge_whatsapp.py`):
+
+```bash
+node index.js
+```
+
+O bootstrap Node:
+
+- exibe QR code no terminal;
+- confirma quando o cliente conecta;
+- mantém sessao local com `LocalAuth` (sem exigir QR em todo start);
+- encaminha comandos recebidos no WhatsApp para a logica existente da CecilIA.
+
 Agendador pronto (execucao continua):
 
 ```bash

@@ -313,6 +313,37 @@ def _mapear_coluna_para_dia_semana(driver: WebDriver) -> dict[int, str]:
     return mapa
 
 
+def _selecionar_coluna_dia_atual(driver: WebDriver) -> bool:
+    """Tenta selecionar a coluna correspondente ao dia atual."""
+    dia_alvo = MAPA_DIA_SEMANA.get(datetime.now().weekday(), "")
+    if not dia_alvo:
+        return False
+
+    cabecalhos = driver.find_elements(By.CSS_SELECTOR, "thead.k-grid-header th[data-index]")
+    for cabecalho in cabecalhos:
+        try:
+            indice = int((cabecalho.get_attribute("data-index") or "0").strip())
+        except ValueError:
+            continue
+
+        if indice == 0:
+            continue
+
+        dia = _normalizar_rotulo_dia_semana(cabecalho.text or "")
+        if dia != dia_alvo:
+            continue
+
+        try:
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", cabecalho)
+            driver.execute_script("arguments[0].click();", cabecalho)
+            time.sleep(0.4)
+            return True
+        except Exception:
+            return False
+
+    return False
+
+
 def _extrair_disciplina_e_periodo(celula: WebElement) -> tuple[str, str]:
     """Extrai dados basicos da celula do quadro."""
     disciplina = ""
@@ -478,11 +509,31 @@ def _extrair_data_exata(texto: str) -> str:
     return ""
 
 
+def _possui_dados_academicos_minimos(
+    disciplina: str,
+    periodo: str,
+    detalhes: dict[str, str],
+) -> bool:
+    """Evita registrar celulas vazias/placeholder como aula real."""
+    disciplina_limpa = (disciplina or "").strip()
+    periodo_limpo = (periodo or "").strip()
+    professor = (detalhes.get("professor") or "").strip()
+    sala = (detalhes.get("sala") or "").strip()
+    data_horario = (detalhes.get("data_horario") or "").strip()
+
+    if disciplina_limpa:
+        return True
+
+    # Sem disciplina, so aceitamos quando houver sinal academico forte.
+    return bool(professor or sala or data_horario or periodo_limpo)
+
+
 def coletar_horarios(driver: WebDriver) -> list[dict[str, str]]:
     """Coleta o quadro de horarios de forma automatica."""
     espera = WebDriverWait(driver, TIMEOUT)
     espera.until(EC.presence_of_element_located((By.TAG_NAME, "body")))
 
+    _selecionar_coluna_dia_atual(driver)
     mapa_coluna_dia = _mapear_coluna_para_dia_semana(driver)
     celulas = driver.find_elements(By.CSS_SELECTOR, "td.quadro-horario-celula")
 
@@ -506,7 +557,7 @@ def coletar_horarios(driver: WebDriver) -> list[dict[str, str]]:
         coluna_selecionada = "selectedCol" in classe_celula
         dia_semana = mapa_coluna_dia.get(indice_coluna, "")
 
-        if not any([disciplina, periodo, horario, detalhes.get("sala")]):
+        if not _possui_dados_academicos_minimos(disciplina, periodo, detalhes):
             continue
 
         horarios.append(
@@ -535,22 +586,38 @@ def normalizar_horarios(horarios: list[dict[str, str]]) -> list[dict[str, str]]:
     if not horarios:
         return []
 
-    referencia_por_disciplina: dict[str, dict[str, str]] = {}
+    valores_por_disciplina: dict[str, dict[str, set[str]]] = {}
     for aula in horarios:
         disciplina = (aula.get("disciplina") or "").strip()
         if not disciplina:
             continue
 
-        atual = referencia_por_disciplina.setdefault(disciplina, {})
+        atual = valores_por_disciplina.setdefault(
+            disciplina,
+            {
+                "predio": set(),
+                "bloco": set(),
+                "sala": set(),
+                "professor": set(),
+            },
+        )
         for campo in ["predio", "bloco", "sala", "professor"]:
             valor = (aula.get(campo) or "").strip()
-            if valor and not atual.get(campo):
-                atual[campo] = valor
+            if valor:
+                atual[campo].add(valor)
+
+    referencia_segura_por_disciplina: dict[str, dict[str, str]] = {}
+    for disciplina, campos in valores_por_disciplina.items():
+        referencia_segura_por_disciplina[disciplina] = {}
+        for campo, valores in campos.items():
+            # So propagamos quando ha consenso (um unico valor conhecido).
+            if len(valores) == 1:
+                referencia_segura_por_disciplina[disciplina][campo] = next(iter(valores))
 
     resultado: list[dict[str, str]] = []
     for aula in horarios:
         disciplina = (aula.get("disciplina") or "").strip()
-        referencia = referencia_por_disciplina.get(disciplina, {})
+        referencia = referencia_segura_por_disciplina.get(disciplina, {})
 
         aula_normalizada = dict(aula)
         for campo in ["predio", "bloco", "sala", "professor"]:

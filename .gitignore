@@ -15,6 +15,12 @@ debug/
 exports/
 logs/
 .chrome-cecilia-profile/
+.chrome-cecilia-profile-portal/
+.chrome-cecilia-profile-portal-alt/
+
+node_modules/
+.wwebjs_auth/
+.wwebjs_cache/
 
 .pytest_cache/
 .ruff_cache/

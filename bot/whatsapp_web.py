@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from urllib.parse import quote
 
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
@@ -43,6 +42,30 @@ SELETORES_CAIXA_BUSCA = [
 ]
 
 
+def _sanitizar_para_chromedriver(texto: str) -> str:
+    """Remove/substitui caracteres fora do BMP para evitar falha no send_keys."""
+    texto_limpo = texto or ""
+    substituicoes = {
+        "👨‍🏫": "Docente",
+        "👩‍🏫": "Docente",
+        "🧑‍🏫": "Docente",
+        "📚": "Aula",
+        "📅": "Data",
+        "📍": "Sala",
+        "⏰": "Horario",
+        "✅": "OK",
+        "⚠️": "Alerta",
+        "✨": "",
+        "🔵": "",
+        "🩵": "",
+    }
+
+    for origem, destino in substituicoes.items():
+        texto_limpo = texto_limpo.replace(origem, destino)
+
+    return "".join(ch for ch in texto_limpo if ord(ch) <= 0xFFFF)
+
+
 def _normalizar_numero(numero: str) -> str:
     return "".join(ch for ch in numero if ch.isdigit())
 
@@ -77,9 +100,9 @@ def _whatsapp_web_pronto(driver: WebDriver, timeout: int) -> bool:
     return False
 
 
-def _montar_url_envio(url_base: str, numero: str, mensagem: str) -> str:
+def _montar_url_chat_por_numero(url_base: str, numero: str) -> str:
     base = url_base.rstrip("/")
-    return f"{base}/send?phone={numero}&text={quote(mensagem)}"
+    return f"{base}/send?phone={numero}"
 
 
 def _abrir_conversa_por_nome(driver: WebDriver, url_base: str, nome_chat: str) -> bool:
@@ -129,7 +152,7 @@ def _enviar_texto_no_chat(driver: WebDriver, mensagem: str) -> None:
     caixa.send_keys(Keys.CONTROL, "a")
     caixa.send_keys(Keys.BACKSPACE)
 
-    linhas = (mensagem or "").splitlines()
+    linhas = _sanitizar_para_chromedriver(mensagem).splitlines()
     if not linhas:
         linhas = [""]
 
@@ -145,6 +168,17 @@ def _enviar_texto_no_chat(driver: WebDriver, mensagem: str) -> None:
         driver.execute_script("arguments[0].click();", botao_enviar)
     else:
         caixa.send_keys(Keys.ENTER)
+
+
+def _abrir_conversa_por_numero(driver: WebDriver, url_base: str, numero: str) -> bool:
+    driver.get(_montar_url_chat_por_numero(url_base, numero))
+    try:
+        WebDriverWait(driver, 45).until(
+            lambda d: _buscar_primeiro_visivel(d, SELETORES_CAIXA_MENSAGEM)
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def enviar_mensagens_whatsapp_web(
@@ -180,7 +214,8 @@ def enviar_mensagens_whatsapp_web(
     for mensagem in mensagens[:limite]:
         try:
             if destino_numero:
-                driver.get(_montar_url_envio(url_base, numero, mensagem))
+                if not _abrir_conversa_por_numero(driver, url_base, numero):
+                    raise RuntimeError(f"Conversa por numero nao disponivel: {numero}")
             else:
                 if not _abrir_conversa_por_nome(driver, url_base, nome_chat):
                     raise RuntimeError(f"Chat de grupo/contato nao encontrado: {nome_chat}")

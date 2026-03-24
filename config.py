@@ -90,7 +90,7 @@ def validar_configuracao() -> None:
     if CANAL_SAIDA not in {"terminal", "whatsapp_stub", "whatsapp_web"}:
         raise ValueError("CANAL_SAIDA deve ser 'terminal', 'whatsapp_stub' ou 'whatsapp_web'.")
 
-    if not MODO_SIMULADO and FONTE_DADOS == "portal":
+    if FONTE_DADOS == "portal":
         if not PORTAL_URL:
             faltando.append("PORTAL_URL")
         if not PORTAL_USER:
@@ -119,5 +119,5 @@ def validar_configuracao() -> None:
     if CANAL_SAIDA == "whatsapp_web" and not SIMULAR_ENVIO and HEADLESS:
         raise ValueError("Para envio real no WhatsApp Web, use HEADLESS=false.")
 
-    if faltando and not MODO_SIMULADO:
+    if faltando:
         raise ValueError(f"Configuracao incompleta no .env. Preencha: {', '.join(faltando)}.")
